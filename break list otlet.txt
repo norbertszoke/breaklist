@@ -1,0 +1,98 @@
+epitsunk egy casino employee break list toolt. mutatom a leiras elejet ami adatbazisra vonatkozik, illetve par kezdetleges dologra. egyelore nem tudom honnan fogjak neki, az adatbazis sqlite kell legyen, a programot pythonban kell megirni, egy modern desktop alkalmazast szeretnek ami jol nez ki, legyen git-en is majd, modulokra bontva legyen a programozas, mindennel tehat ami a modern fejleszteshez kell.
+
+rendelkezesre allo eszkozok:
+Python 3.14.7
+Flet 1.0.1
+SQLite
+SQLAlchemy 2.1.1
+Alembic 1.20.0
+Pydantic 2.13.5
+pytest 9.1.1
+Ruff 0.16.9
+qrcode 8.2
+python-barcode 0.16.1
+Pillow 12.3.0
+pandas 3.0.6
+openpyxl 3.1.5
+PyInstaller 6.22.3
+Git 2.55.0
+GitHub
+Visual Studio Code
+Pylance
+GitLens
+SQLite Viewer
+Claude Code 2.1.283
+
+mit kell tudjon:
+kell neki egy sajat sqlite adatbazis, amiben az egyes elerheto szabad poziciok vannak amiket adni lehet. ez egy opcioban valahol szerkesztheto is legyen, lehessen hozzaadni, torolni, modositani.
+egy masik tablaban legyenek meg historikusan is az egyes adatok, hogy melyik nap kinek milyen pozicio volt kiosztva, hogy akar vissza is lehessen majd grafikusan leptetni egy masik napra a breaklistben. ennek celja, hogy kesobb kimutatasok keszulhessenek az egyes terheltsegi mutatokrol. majd erre kesobb kiterek mik ezek.
+
+lehessen a programba betallozni rosterfajlt ami egy .xlsm fajl amugy, mert ebbol kell majd kiolvasni hogy adott muszakban ki dolgozik mikor es milyen pozicioban van, erre mindig csak az aktualis honapban legyen szukseg. mint lathato, az A oszlop tartalmazza a poziciokat, az "I" az egyes neveket, es utana J-tol mar a datumok kezdodnek 1. sorban hogy milyen naprol van szo, 2. sorban maga a datum, ami a honap es ev az I2-ben is benne van, mint lathato, nem csak a fajl nevebol lehet kovetkeztetni. az AS oszlopban is van egy jelentos informacio, megpedig aki tud texas holdemet dealni, annak ott egy 1-es szerepel es ennek hatasara most ugy mukodik epp, hogy annak a neve vilagoszolddel van(kiveve ha kek mert supervisor, tehat csak a dealerek szinezodnek). valahova meg kene majd oldani a programban de a break listtol elkulonulten, hogy kik vip staff tagok is, mert azoknak a betuszine pirossal van. egyebkent erre is kene kulon az adatbazisnak egy tabla amiben a dolgozok neve es azonositoja van tarolva, valamint hogy vip listes-e vagy nem.
+
+lehessen megadni tallozassal egy roster code fajlt is, es amig nincs mas megadva mindig ez legyen alapul veve roster code fajlnak, mert egyebkent ez mindig uj, szoval mindig felul lesz majd szerkesztessel irva, igy nem kell ujra megadni az eleresi utat a break list programnak.
+
+kene egy szinkezelo opcio is a programba, ahol barmely poziciohoz barmilyen szint hozza lehet rendelni. erre legyen kulon lehetoseg csoportosan is akar, tehat ha vannak olyan poziciok mint bd37, bd39, stb, akkor lehessen 'minden bd-re' beallitani hogy ami bd valami az mind bizonyos megadott szinu legyen. tegyuk fel eloszor az lett beallitva hogy a bd-k kozul mind zold, de en kivalasztom valahol egy masik legordulo listaban hogy bd347, ehhez akar tudjak mas szint rendelni, ami felulirja a kategoriaszinezest es akkor legyen lehetoseg ra hogy pl ez az 1 pozicio mas szinu legyen. ha no color valamilyen pozicio, akkor orokolje default azt a szint ami a kategoriajanak be van allitva, ha van egyaltalan ilyen. a legmagasabb rangu szinezes az egyes poziciokban eltoltott ido hossza legyen, tehat 1 munkablokk 2 br kozott helyezkedik altalaban el, kiveve ha valaki vegez. 4db 15 perces pozicio utan(ugye ezek mint latod a kepen 15 perces rotationokben vannak) ha kap valaki megegy poziciot, akkor az a kovetkezo 4 mezore narancssarga, ha valakinek viszont van mar legalabb szunet nelkul 8 mezoje es kapja a 9.-et az mar legyen valami sotetebb barnas szin, egeszen a kovetkezo szuneteig. mindenkinek jar a muszak alatt egy dupla szunet ami ugy van jelolve a listaban hogy 2 br mezoje kovetkezik egymas utan, ekkor a shift volt az neki ami sargara szinezodott ha ezt megkapta, ez a B oszlopban lathato mikeppen.
+
+
+eddig a break list egy sablon fajlbol kerult elkeszitesre minden napra, pit1 mappaban a dealerek, pit4 mappaba a supervisorok voltak sorolva, azonban reggel 7-tol delutan 3-ig a supervisorok es dealerek 1 listan vannak, ezert is van hogy a kepen vannak kek jelolesuek is, es jeloles nelkuliek. ezeket szabadon kene tudni mozgatni a 2 lista kozt, mert tovabbra is szukseg lesz arra, hogy el legyenek kulonitve 2 kulon listan. az se mindegy ki hany orat dolgozik, mert a jelolesek a break listen ugy vannak muszak kezdetere es vegere. 1 nap vagy 8 oras vagy 10 oras muszakja van valakinek, ha 10 oras nap, akkor .1 a jeloles a shiftekhez fuzve, pl 7.1 az 10 oras shift, de a sima 7 az 8 oras. a break list fajlban mint lathato egy zold teglalap a shift 1. pozicioja elott van, egy narancssarga pedig ahol mar nem kap uj poziciot mert addig dolgozott. tehat pl 12:00kor kezdo embernek 11:45-ben van zold mezo, de 20:00kor meg narancssarga mezo. 
+
+
+legyen egy olyan funkcio amit valahol beallitasok kozt lehet checkboxxal engedelyezni es visszavonni, hogy automatikusan tegye at a pit1 listara a pit4-rol azokat a supervisorokat akiknek a muszakkezdesi idopontja 15:00 elott van.
+
+legyen jol lathato bal egergomb nyomvatartasaval is huzhato scroll fentrol lefele illetve oldalra is. legyen lehetoseg jobb egergombbal nevet kijelolni, es hide-olni, ennek hatasara legyen hide-olva az egesz sor, ctrl + tobb nevre bal egergomb kattintassal illetve akar balegergomb nyomvatartasaval es huzasaval is lehessen kijelolni tobb embert(ez akar ugy is mukodjon hogy bal egeret nyomvatartom pl, huzom 5 emberig akkor 5 teljes sor ki van jelolve, majd lenyomom a ctrl-t es az eddig kijelolt emberek megtartasaval egyesevel jelolgethetek hozzajuk, es el is lehessen tuntetni ugyanigy a kijelolest. a kijelolt embereket egyszerre is lehessen hide-olni. illetve a hide-olt emberek legyenek is visszahozhatok valamilyen modon. mas: megjelenitesi kerdes, a nevek szorosan illeszkedjenek ahogy scrollozok oldalra, ezt mutatom a videon is mire gondolok.
+
+
+
+
+csinalj pelda roster code fajlt a korabban mutatottak alapjan, hogy lassul hogy mukodik
+
+jobb egergombbal kijelolesre jojjon elo egy szerkesztesi lehetoseg, lehessen szerkeszteni nevet, shiftet
+
+a kurzor csak a breaklistben tegye a dolgat, ne mindenfele az egesz programban leptessen, mert jelenleg olyanok tortennek neha hogy elkezdem irni a poziciot, kurzor + enterrel kivalasztom, varnam hogy eggyel lejjebb ugrik es megnyitja pl a colors menut. pedig a kovetkezo sorba ugrast varnam ettol.
+
+lehessen valasztani, hogy nicosia vagy limassol amit nezni akarunk benne, hogy hozza be jelenleg a limassoli adatokat. mert ha ROSTER tablabol akkor az EVALUATION_TOOL_NICOSIA.accdb-bol kene behozza a nicosiara. kene tudni hogyan tarol most le az adatbazisba ami lett ugye hogy emlekezzen a program kesobb is
+
+
+========22.10================
+ALERT hoghy 10 vagy 8 oras mert nem tud tulorazni a 10 oras
+tulorak beeepitese
+felh. feluletek hogy pm ne tudjon hibazni pl torlessel
+idozites a roster ujboli beolvasasara
+add employee hozzadasa manualisan menuponttal popupkent, torlesi lehetoseg is, csak figyelni mi lesz a manualisan hozzaadott emberrel
+
+
+
+
+epitsuk be a tulorak lehetoseget. ahol eddig a shift vege volt jelezve jo hogy ott olyan szinu, abba legyen beleirva, tehat ugyanabban a kockaban ahol a szin van, a tulora elso negyed oraja.
+
+vannak viszont emberek akik hivatalosan mar nem tulorazhatnak, ez azoknal van akiknek amugy ## markere van. ha ilyen embernek letelik a shiftje es megis tulorat irnanak be neki, akkor jojjon egy popup ami figyelmeztet, hogy ez biztos-e hogy tuloras poziciot ad neki.
+
+felhasznaloi feluletekkel kapcsolatban: a break list es exit menupontokon kivul minden legyen jelszoval zarolva, amihez felhasznalonev admin legyen, jelszo melco. 
+
+lehessen hozzaadni is embereket adott napi break listbe, ne csak modositani adatot. viszont ha a roster fajl ujboli beolvasasra kerul, akkor ez ne torlodjon. ugyanakkor legyen lehetoseg manualisan torolni a hozzaadott sort. ezt ugy kepzeltem hogy kene egy + jel szeruseg valahova a legelso ures sorba a break list vegen, kerdezzen nevet, shiftet, es ha meg tudja talalni a rocco kodot es employee id-t valami alapjan a hozzaadott adatokbol, akkor toltse ki azt is a sorba. 
+
+mas: kene idozites hogy ha nyitva a program, automatikusan frissitsen a roster fajlbol ejfel utan minden nap 1x(persze ettol meg maradjon meg a manualis lehetoseg is). 
+
+===============23.10==============================
+amikor megnyilik a program, tisztazni kene hol nyitottak meg, limassolban vagy nicosiaban. az alapertelmezett legordulo lista es select lehetoseg legyen Limassol, ennek felhasznaloneve legyen tglim, jelszava tglimassol, ha Nicosia van kivalasztva legyen tgnic a usernev es tgnicosia a jelszo. tglim a Pit6-on kivul mindent lasson, tgnic pedig csak a Pit 6-ot. es akkor itt mar kiterek arra, hogy pit1-tol pit9-ig valaszthato kene legyen ott ahol most PIT 1 - Dealers van, vagy akar ahol PIT 4 - Supervisors. ezeknek a cimkei maradjanak is meg, a tobbit PIT-re nem kell cimke csak hogy pl PIT 2 stb, a cel hogy ezekbe is mozgathatok legyenek az emberek
+
+a gorgetosavokon lehetnenek nyilacskak is, foleg az oldalsokon. 
+bejelentkezes utan ne legyenek a felhasznalonevek mutatva a Limassol vagy Nicosia alatt.
+tetszik ez a kereso funkcio az add person opcioban ahogy irok be, mutat talalati listat. de ha mar ilyet csinaltunk akkor mukodhetne ugy, hogy akar vezetek akar keresztnev kezdodik beirasra akar kis akar nagy betuvel, toredekek alapjan addig a pontig amig be van irva, mar mutathatna a talalatokat es karakterenkent szukulne ez a talalati lista.
+a missing double break szerintem nem jo igy, mert teljes listat mutat mindenfele szunetekkel holott itt csak azok kellenenek legyenek akiknek nem volt meg a duplaszunete aznap.
+
+
+
+kesobbi fejlesztesek:
+==========================
+roster code a nevek moge a concatenatedbol a roster fajlbol, tehat az is keruljon betallozasra es probara, legyen abbol is demofajl. mondjuk a roster code lehetne automatikus is, egyszeruen kapcsolodjon az ertekelesek adatbazisaihoz es annak alapjan kalkulalja ki. legyen figyelembe veve, hogy mindig az elozo havi ertekelesek alapjan kell aktualis honapban megjelenjen a roster code. ami elkeszult roster code-os tallozhato fajl, az arra legyen valo, hogy akar felulbiralhato legyen a teljes honapra az alapjan ami beimportalasra kerul. prompt kerese magatol a claude-tol, hogy hogyan kene hozzaferhetove tenni ugyanazt mint amivel az ops menukbol amugy kiexportalnam a roster code-ot es lenne hasznalva
+
+
+legyen meg a lehetoseg akar tobb ilyen pit lista hozzaadasara, de az alapertelmezett a pit1 es pit4, de pit8 amugy is neha hasznalva van legalabb arra kene mukodjon. ezeknek utana nezni hogy a vba hogy kapcsolodik a mediashare-hez.
+exceles export lehetoseg
+
+collect mode: specialis lehetoseg hozzaadasa ami arra valo ha pl el kell vegezni egy oktatast mindenkinek es a breaklistben latni kell ranezesre is hogy ki csinalta meg es ki van meg hatra. ezt is a settingsben lehessen bekapcsolni. ha ez aktivalva van, akkor legyen a teljes rosterhez hasonlitva, hogy ki kapott jelolest es ki nem meg mindig, aki  jelolest kapott hogy pl elvegezte az oktatast annak legyen valami bekarikazott pipa a neve elott a breaklist listaban. amig a collect mode aktiv, az vonatkozzon akar a kovetkezo havi rosterre is, es meg mindig gyujtse az adatokat folytatolagosan. ha vege a collect mode-nak, akkor azt ki kell kapcsolni, es mint teljes session le kell tarolni valahogy, exportalhatova is kell tenni. lehessen kiveteleket is csinalni aktiv collect modban, hogy kinek nem kell megcsinalnia az oktatast es arra is a nev elott legyen valami jeloles.
+
+import korabbi breaklisteket es ugyanabba a formatumban ki is lehessen exportalni barmelyik napot
+
+analytics menupont a querterly hour loadsokra , szinten exceles export lehetosegekkel

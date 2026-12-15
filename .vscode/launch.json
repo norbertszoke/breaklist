@@ -1,0 +1,41 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Start Break List",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "breaklist",
+      "cwd": "${workspaceFolder}",
+      "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Start Break List – empty sandbox database",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "breaklist",
+      "cwd": "${workspaceFolder}",
+      "env": { "BREAKLIST_DATA_DIR": "${workspaceFolder}/data/sandbox" },
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Create demo roster + load it into the database",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "breaklist.devtools.demo_data",
+      "args": ["--load"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Pytest – current file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["${file}", "-v"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    }
+  ]
+}

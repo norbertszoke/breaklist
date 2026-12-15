@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Eszközök
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build (flet pack / PyInstaller)
+build/
+dist/
+*.spec
+
+# Helyi adatok – SZEMÉLYES ADATOK, nem kerülhetnek gitbe!
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Roster és break list fájlok (valódi nevek, azonosítók)
+*.xlsm
+*.xlsx
+*.xls
+*.csv
+
+# OS / szerkesztő
+.DS_Store
+Thumbs.db

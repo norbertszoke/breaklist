@@ -1,0 +1,67 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Set up environment (.venv)",
+      "type": "shell",
+      "command": "${workspaceFolder}\\setup.bat",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run tests",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "pytest"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Ruff: lint + fix",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\ruff.exe",
+      "args": ["check", ".", "--fix"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Ruff: format",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\ruff.exe",
+      "args": ["format", "."],
+      "problemMatcher": []
+    },
+    {
+      "label": "Migrate database (alembic upgrade head)",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "alembic", "upgrade", "head"],
+      "problemMatcher": []
+    },
+    {
+      "label": "New migration (autogenerate)",
+      "type": "shell",
+      "command": "${workspaceFolder}\\scripts\\new_migration.bat",
+      "args": ["${input:migrationMessage}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Build EXE (flet pack)",
+      "type": "shell",
+      "command": "${workspaceFolder}\\scripts\\build_exe.bat",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Git: first commit",
+      "type": "shell",
+      "command": "${workspaceFolder}\\scripts\\git_first_commit.bat",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "migrationMessage",
+      "type": "promptString",
+      "description": "Migration description (e.g. add column to employees)"
+    }
+  ]
+}
