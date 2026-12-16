@@ -1,0 +1,92 @@
+Prompt for GitHub Copilot – fast drag-selection of names on the break list
+==========================================================================
+
+Context: Break List is a Flet 1.0 desktop app. Selecting several names by holding the left
+mouse button and dragging over the name column is very slow (worst on a cloud VDI):
+every mouse-move event re-paints the WHOLE grid, because the selection also changes the
+borders of every time cell of the selected rows.
+This builds on the VDI scrolling change (docs/prompts/copilot_vdi_scrolling.txt), which
+added `request_scroll`, `paint_interval`, `self._target_lock` and `import time` to
+src/breaklist/ui/grid/frozen_grid.py – apply that one first if it is not there yet.
+
+STEP 0 – try the ready-made patch first:
+    git apply --check docs/prompts/fast_selection.patch
+    git apply docs/prompts/fast_selection.patch
+If it succeeds, skip to STEP 4. Otherwise do steps 1–3 by hand; keep everything else.
+
+STEP 1 – src/breaklist/ui/grid/frozen_grid.py: show the selection on the name column only.
+  Split `_paint_row(pool_row, row, row_index, slots)` into:
+    - `_paint_frozen(pool_row, row, row_index)`: everything that sets pool_row.name,
+      pool_row.name_text, pool_row.shift, pool_row.shift_text (incl. the "+ Add person…"
+      row when row is None, the ✓ prefix, the left bar and the frame of selected rows);
+    - `_paint_cells(pool_row, row, row_index, slots)`: the loop over the time cells, where
+      `selected = False` and `line = ft.BorderSide(1, GRID_LINE)` always (the selection no
+      longer changes the cells).
+    - `_paint_row` = `_paint_frozen(...)`; if row is None clear the cells (bgcolor None,
+      border None, text "") and return; else `_paint_cells(...)`.
+  Add:
+    def paint_frozen(self) -> None:
+        with self._lock:
+            for r, pool_row in enumerate(self.pool):
+                index = self.view.row_offset + r
+                row = self.rows[index] if index < len(self.rows) else None
+                self._paint_frozen(pool_row, row, index)
+            try:
+                self.frozen_col.update()
+            except Exception:  # not mounted yet (tests)
+                self._push()
+  and make `_selection_changed` call `self.paint_frozen()` instead of `self.paint()`.
+
+STEP 2 – same file: coalesce the drag-select events.
+  In __init__ (after `self._scrolling = False`):
+        self._select_y: float | None = None
+        self._selecting = False
+  Replace `_on_name_drag` with:
+
+    def _on_name_drag(self, e) -> None:
+        y = e.local_position.y if e.local_position else 0.0
+        with self._target_lock:
+            self._select_y = y
+            if self._selecting:
+                return
+            self._selecting = True
+        try:
+            while True:
+                with self._target_lock:
+                    y, self._select_y = self._select_y, None
+                    if y is None:
+                        self._selecting = False
+                        return
+                started = time.perf_counter()
+                visible_h = self.view.visible_rows * ROW_H
+                if y < 0:                      # auto-scroll past the top / bottom edge
+                    self.request_scroll(rows=-1)
+                elif y > visible_h:
+                    self.request_scroll(rows=1)
+                with self._lock:
+                    y = max(0.0, min(y, visible_h - 1))
+                    self.selection.drag_to(self._row_at(y), self.order)
+                    self._selection_changed()
+                pause = self.paint_interval - (time.perf_counter() - started)
+                if pause > 0:
+                    time.sleep(pause)
+        except BaseException:
+            with self._target_lock:
+                self._selecting = False
+                self._select_y = None
+            raise
+
+STEP 3 – src/breaklist/ui/views/breaklist_view.py, `on_selection_change`: update only the
+  selection bar, and only when its text / visibility really changes:
+        text = "1 selected" if count == 1 else f"{count} selected"
+        if self.split:
+            text += f" on {pane.list_name}"
+        if (self.selection_text.value, self.selection_bar.visible) == (text, bool(count)):
+            return
+        self.selection_text.value = text
+        self.selection_bar.visible = bool(count)
+        with contextlib.suppress(Exception):
+            self.selection_bar.update()
+
+STEP 4 – run `ruff format .`, `ruff check . --fix`, `python -m pytest`; fix tests that
+  expected the selection frame on the time cells (it is now on the name column only).

@@ -1,0 +1,197 @@
+diff --git a/src/breaklist/ui/grid/frozen_grid.py b/src/breaklist/ui/grid/frozen_grid.py
+index d3b4eee..0dc0c02 100644
+--- a/src/breaklist/ui/grid/frozen_grid.py
++++ b/src/breaklist/ui/grid/frozen_grid.py
+@@ -175,6 +175,8 @@ class FrozenGrid:
+         self._target_lock = threading.Lock()
+         self._target: tuple[int, int] | None = None
+         self._scrolling = False
++        self._select_y: float | None = None  # newest drag-select position (coalesced)
++        self._selecting = False
+         self._fill: _Fill | None = None
+         self._drag_x = StepAccumulator(CELL_W)
+         self._drag_y = StepAccumulator(ROW_H)
+@@ -410,9 +412,21 @@ class FrozenGrid:
+             self._selection_changed()
+ 
+     def _selection_changed(self) -> None:
+-        self.paint()
++        self.paint_frozen()
+         self.cb.on_selection_change(len(self.selection))
+ 
++    def paint_frozen(self) -> None:
++        """Re-paint only the name / shift column (the selection lives there)."""
++        with self._lock:
++            for r, pool_row in enumerate(self.pool):
++                index = self.view.row_offset + r
++                row = self.rows[index] if index < len(self.rows) else None
++                self._paint_frozen(pool_row, row, index)
++            try:
++                self.frozen_col.update()
++            except Exception:  # not mounted yet (tests)
++                self._push()
++
+     # ================================================================ painting
+     def paint(self, *, update: bool = True) -> None:
+         with self._lock:
+@@ -489,6 +503,18 @@ class FrozenGrid:
+     def _paint_row(
+         self, pool_row: _PoolRow, row: GridRow | None, row_index: int, slots: list[datetime]
+     ) -> None:
++        self._paint_frozen(pool_row, row, row_index)
++        if row is None:
++            for cell, text in zip(pool_row.cells, pool_row.texts, strict=True):
++                cell.bgcolor = None
++                cell.border = None
++                text.value = ""
++            return
++        self._paint_cells(pool_row, row, row_index, slots)
++
++    def _paint_frozen(self, pool_row: _PoolRow, row: GridRow | None, row_index: int) -> None:
++        """The name and shift cells of a row – the only place the selection is shown, so a
++        selection change re-paints just this column (fast, also on a remote desktop)."""
+         if row is None:
+             is_add_row = self.grid is not None and row_index == len(self.rows)
+             pool_row.name_text.value = "＋  Add person…" if is_add_row else ""
+@@ -507,10 +533,6 @@ class FrozenGrid:
+             )
+             pool_row.shift_text.value = ""
+             pool_row.shift.bgcolor = None
+-            for cell, text in zip(pool_row.cells, pool_row.texts, strict=True):
+-                cell.bgcolor = None
+-                cell.border = None
+-                text.value = ""
+             return
+ 
+         selected = row.employee_id in self.selection
+@@ -554,7 +576,11 @@ class FrozenGrid:
+             right=ft.BorderSide(2, ft.Colors.OUTLINE),
+         )
+ 
+-        line = ft.BorderSide(2, ft.Colors.PRIMARY) if selected else ft.BorderSide(1, GRID_LINE)
++    def _paint_cells(
++        self, pool_row: _PoolRow, row: GridRow, row_index: int, slots: list[datetime]
++    ) -> None:
++        selected = False  # the selection is shown on the name column only (see above)
++        line = ft.BorderSide(1, GRID_LINE)
+         fill = self._fill
+         for c, (cell, text) in enumerate(zip(pool_row.cells, pool_row.texts, strict=True)):
+             index = self.view.col_offset + c
+@@ -1049,17 +1075,40 @@ class FrozenGrid:
+             self._selection_changed()
+ 
+     def _on_name_drag(self, e) -> None:
+-        with self._lock:
+-            y = e.local_position.y if e.local_position else 0.0
+-            visible_h = self.view.visible_rows * ROW_H
+-            # Auto-scroll when dragging past the top / bottom edge.
+-            if y < 0:
+-                self.view.scroll(rows=-1)
+-            elif y > visible_h:
+-                self.view.scroll(rows=1)
+-            y = max(0.0, min(y, visible_h - 1))
+-            self.selection.drag_to(self._row_at(y), self.order)
+-            self._selection_changed()
++        """Drag-select names. Like scrolling, the many mouse events are coalesced: while one
++        update is painted, newer ones only move the target position."""
++        y = e.local_position.y if e.local_position else 0.0
++        with self._target_lock:
++            self._select_y = y
++            if self._selecting:
++                return
++            self._selecting = True
++        try:
++            while True:
++                with self._target_lock:
++                    y, self._select_y = self._select_y, None
++                    if y is None:
++                        self._selecting = False
++                        return
++                started = time.perf_counter()
++                visible_h = self.view.visible_rows * ROW_H
++                # Auto-scroll when dragging past the top / bottom edge.
++                if y < 0:
++                    self.request_scroll(rows=-1)
++                elif y > visible_h:
++                    self.request_scroll(rows=1)
++                with self._lock:
++                    y = max(0.0, min(y, visible_h - 1))
++                    self.selection.drag_to(self._row_at(y), self.order)
++                    self._selection_changed()
++                pause = self.paint_interval - (time.perf_counter() - started)
++                if pause > 0:
++                    time.sleep(pause)
++        except BaseException:
++            with self._target_lock:
++                self._selecting = False
++                self._select_y = None
++            raise
+ 
+     def _on_name_drag_end(self, _) -> None:
+         self.selection.end_drag()
+diff --git a/src/breaklist/ui/views/breaklist_view.py b/src/breaklist/ui/views/breaklist_view.py
+index 66942b1..a5ba366 100644
+--- a/src/breaklist/ui/views/breaklist_view.py
++++ b/src/breaklist/ui/views/breaklist_view.py
+@@ -1323,10 +1323,15 @@ class BreakListView(View):
+             self.activate(pane)
+         if pane is not self.active_pane and not count:
+             return
+-        self.selection_text.value = "1 selected" if count == 1 else f"{count} selected"
++        text = "1 selected" if count == 1 else f"{count} selected"
+         if self.split:
+-            self.selection_text.value += f" on {pane.list_name}"
++            text += f" on {pane.list_name}"
++        if (self.selection_text.value, self.selection_bar.visible) == (text, bool(count)):
++            return
++        self.selection_text.value = text
+         self.selection_bar.visible = bool(count)
++        with contextlib.suppress(Exception):  # only this bar, not the whole page
++            self.selection_bar.update()
+ 
+     def _targets(self, ids: list[int] | None, pane: ListPane) -> list[int]:
+         return ids if ids else pane.table.selected_ids()
+diff --git a/tests/test_ui_smoke.py b/tests/test_ui_smoke.py
+index 6c195cd..69f1d95 100644
+--- a/tests/test_ui_smoke.py
++++ b/tests/test_ui_smoke.py
+@@ -1156,3 +1156,39 @@ def test_page_keys_and_scroll_settings(services, sample_roster):
+     settings._save(None)
+     saved = services.settings.load()
+     assert (saved.scroll_mode, saved.scroll_rows_per_notch) == ("fast", 3)
++
++
++def test_selecting_names_repaints_only_the_name_column(services, sample_roster):
++    from breaklist.ui.grid.frozen_grid import ROW_H
++
++    services.roster.import_file(sample_roster)
++    page = FakePage()
++    view = BreakListView(page, services)
++    view.day = date(2026, 8, 3)
++    view.refresh()
++    table = view.table
++    table.paint_interval = 0
++    cells_painted = []
++    original = table._paint_cells
++    table._paint_cells = lambda *a: (cells_painted.append(1), original(*a))
++
++    table._on_name_drag_start(_event(local_position=_pos(y=3)))
++    for i in range(1, 4):
++        table._on_name_drag(_event(local_position=_pos(y=ROW_H * i + 3)))
++    table._on_name_drag_end(None)
++    assert len(table.selected_ids()) == 4
++    assert cells_painted == []  # the time cells were not touched
++    assert table.pool[0].name_text.value.startswith("✓ ")
++    assert view.selection_bar.visible and view.selection_text.value == "4 selected"
++
++    # while an update is being painted, newer positions only move the target
++    table._selecting = True
++    table._on_name_drag(_event(local_position=_pos(y=ROW_H * 6 + 3)))
++    table._on_name_drag(_event(local_position=_pos(y=ROW_H * 7 + 3)))
++    assert table._select_y == ROW_H * 7 + 3 and len(table.selected_ids()) == 4
++    table._selecting = False
++    table._select_y = None
++    table.clear_selection()  # (a drag starting on a selected name would remove)
++    table._on_name_drag_start(_event(local_position=_pos(y=3)))
++    table._on_name_drag(_event(local_position=_pos(y=ROW_H * 7 + 3)))
++    assert len(table.selected_ids()) == 8
