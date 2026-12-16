@@ -1,0 +1,733 @@
+diff --git a/.gitignore b/.gitignore
+index bccac56..acb0db1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -5,7 +5,7 @@ __pycache__/
+ .venv/
+ venv/
+ 
+-# Eszközök
++# Tools
+ .pytest_cache/
+ .ruff_cache/
+ .coverage
+@@ -16,19 +16,19 @@ build/
+ dist/
+ *.spec
+ 
+-# Helyi adatok – SZEMÉLYES ADATOK, nem kerülhetnek gitbe!
++# Local data – PERSONAL DATA, must never be committed!
+ data/
+ *.db
+ *.db-wal
+ *.db-shm
+ *.log
+ 
+-# Roster és break list fájlok (valódi nevek, azonosítók)
++# Roster and break list files (real names, staff IDs)
+ *.xlsm
+ *.xlsx
+ *.xls
+ *.csv
+ 
+-# OS / szerkesztő
++# OS / editor
+ .DS_Store
+ Thumbs.db
+diff --git a/README.md b/README.md
+index 5004ead..e5cb4bb 100644
+--- a/README.md
++++ b/README.md
+@@ -76,7 +76,7 @@ python -m breaklist.devtools.demo_data --load   :: also loads it into data\break
+ | **Employees** | Search, VIP list (shown only here, not on the break list), Texas flag. |
+ | **Stations** | Add, edit, delete, active/inactive. The category comes from the code's leading letters (BD346 → BD). |
+ | **Colors** | Category color (e.g. every BD…), per-station color (overrides it), system colors. |
+-| **Settings** | Overtime markers (default `##`), daily automatic roster refresh (on by default: once a day after midnight Limassol re-imports the last roster file, Nicosia the saved database), orange/brown thresholds, supervisor roles, automatic move of supervisors starting before 15:00 from PIT4 to PIT1 (checkbox + cutoff hour), theme. |
++| **Settings** | **Scrolling**: *Remote desktop / cloud VDI* for remote desktops (fewer, bigger re-paints), *Mouse wheel: rows per notch*; Overtime markers (default `##`), daily automatic roster refresh (on by default: once a day after midnight Limassol re-imports the last roster file, Nicosia the saved database), orange/brown thresholds, supervisor roles, automatic move of supervisors starting before 15:00 from PIT4 to PIT1 (checkbox + cutoff hour), theme. |
+ 
+ ### Coloring rules
+ 
+diff --git a/docs/spec.md b/docs/spec.md
+index dd08c54..71d96f3 100644
+--- a/docs/spec.md
++++ b/docs/spec.md
+@@ -346,6 +346,27 @@ tab is remembered for *Re-import last file* and the nightly refresh; if the over
+ longer has that tab, *Re-import* asks again and the nightly refresh finds the roster tab by
+ itself. *Choose tab…* asks again any time. A file with one tab is read straight away.
+ 
++# Specification (part 20)
++
++- Dragging the scrollbars was very slow.
++
++**Fix:** the thumb moves under the mouse at once, and scroll requests are coalesced: while the
++grid re-paints, newer drag / wheel events only move the target, and the grid then jumps straight
++to the newest position (no queue of re-paints falling behind on a slow PC).
++
++# Specification (part 21)
++
++- On a cloud VDI scrolling still lagged a lot, and the mouse wheel needed far too many turns to
++  reach the end of the list.
++
++**Changes:** one wheel event moves at least one row, a full notch 5 rows (Settings → *Mouse
++wheel: rows per notch*); Settings → *Scrolling*: "Fast PC" / "Normal" / "Remote desktop / cloud
++VDI" sets the shortest time between two re-paints while scrolling (0 / 60 / 150 ms) – events in
++between only move the target, so on a VDI the list moves in fewer, bigger jumps; a single fill
++handle for the whole grid instead of three extra controls in every cell (less to re-paint);
++Page Up / Page Down (a page), Home / End (first / last time) move the active cell, or scroll the
++list when no cell is active.
++
+ ## Open questions
+ 
+ 1. ~~Bracketed code after the names~~ – the ROCCO CODE, shown after the names (part 11). What do
+diff --git a/src/breaklist/schemas.py b/src/breaklist/schemas.py
+index b96dfd0..58bce6e 100644
+--- a/src/breaklist/schemas.py
++++ b/src/breaklist/schemas.py
+@@ -65,6 +65,11 @@ class AppSettings(BaseModel):
+     hd_categories: list[str] = Field(default_factory=lambda: ["HD"])
+     last_export_dir: str | None = None  # where the last Excel export was saved
+     roster_sheet: str | None = None  # the tab of the Limassol roster file to read
++    # Mouse wheel: rows scrolled by one notch of the wheel.
++    scroll_rows_per_notch: int = Field(default=5, ge=1, le=30)
++    # How often the break list may re-paint while scrolling: "fast" PC, "normal", or "remote"
++    # (remote desktop / cloud VDI: fewer, bigger jumps – much less to send over the network).
++    scroll_mode: str = "normal"
+     # Name markers of people who may no longer do overtime officially (asked before overtime).
+     no_overtime_markers: list[str] = Field(default_factory=lambda: ["##"])
+     # Re-import the roster files once a day after midnight while the app is open.
+diff --git a/src/breaklist/ui/grid/frozen_grid.py b/src/breaklist/ui/grid/frozen_grid.py
+index f42e654..d3b4eee 100644
+--- a/src/breaklist/ui/grid/frozen_grid.py
++++ b/src/breaklist/ui/grid/frozen_grid.py
+@@ -19,6 +19,7 @@ from __future__ import annotations
+ 
+ import logging
+ import threading
++import time
+ from collections.abc import Callable
+ from dataclasses import dataclass
+ from datetime import datetime
+@@ -31,7 +32,7 @@ from breaklist.services.breaklist_service import DayGrid, GridRow
+ from breaklist.ui.grid.editing import MOVE_KEYS, key_char, normalize_entry, step, suggest
+ from breaklist.ui.grid.scrollbar import THICKNESS, ScrollBar
+ from breaklist.ui.grid.selection import RowSelection
+-from breaklist.ui.grid.viewport import StepAccumulator, Viewport
++from breaklist.ui.grid.viewport import StepAccumulator, Viewport, wheel_steps
+ 
+ log = logging.getLogger(__name__)
+ 
+@@ -41,8 +42,10 @@ NAME_W = 370  # "SURNAME First Names 1234567 10hr ( 6 6 7 7 3 7 )"
+ SHIFT_W = 50
+ HEADER_H = 34
+ FROZEN_W = NAME_W + SHIFT_W
+-WHEEL_ROWS_PER_NOTCH = 3
++WHEEL_ROWS_PER_NOTCH = 5  # default; the view sets it from the settings
+ WHEEL_NOTCH = 100.0
++# Shortest time between two re-paints while scrolling (s), per settings scroll_mode.
++PAINT_INTERVALS = {"fast": 0.0, "normal": 0.06, "remote": 0.15}
+ SUGGEST_ITEM_H = 26
+ SUGGEST_W = 150
+ SUGGEST_MAX = 8
+@@ -114,46 +117,27 @@ class _PoolRow:
+         self.frozen = ft.Row(spacing=0, controls=[self.name, self.shift])
+         self.cells: list[ft.Container] = []
+         self.texts: list[ft.Text] = []
+-        self.handles: list[ft.Container] = []  # the small "fill handle" square of a cell
+         self.cells_row = ft.Row(spacing=0, controls=self.cells)
+ 
+     def resize(self, cols: int, on_click) -> None:
+         while len(self.cells) < cols:
+             index = len(self.cells)
++            # As few controls per cell as possible (container + text): every control costs
++            # time on each re-paint, which matters a lot on a remote desktop / VDI.
+             text = ft.Text(size=11, weight=ft.FontWeight.W_600, no_wrap=True)
+-            handle = ft.Container(
+-                right=0,
+-                bottom=0,
+-                width=HANDLE,
+-                height=HANDLE,
+-                visible=False,
+-                bgcolor=ft.Colors.PRIMARY,
+-                border=ft.Border.all(1, ft.Colors.SURFACE),
+-                tooltip="Drag sideways to copy this position",
+-            )
+             self.texts.append(text)
+-            self.handles.append(handle)
+             self.cells.append(
+                 ft.Container(
+                     width=CELL_W,
+                     height=ROW_H,
++                    alignment=ft.Alignment.CENTER,
+                     data=(self.index, index),
+                     on_click=on_click,
+-                    content=ft.Stack(
+-                        controls=[
+-                            ft.Container(
+-                                left=0, top=0, right=0, bottom=0,
+-                                alignment=ft.Alignment.CENTER,
+-                                content=text,
+-                            ),
+-                            handle,
+-                        ],
+-                    ),
++                    content=text,
+                 )
+-            )  # fmt: skip
++            )
+         del self.cells[cols:]
+         del self.texts[cols:]
+-        del self.handles[cols:]
+         self.cells_row.controls = self.cells
+ 
+ 
+@@ -174,6 +158,23 @@ class FrozenGrid:
+         self.buffer: str | None = None  # text being typed into the active cell (None = not typing)
+         self.monitor_slot: datetime | None = None  # highlighted header time
+         self._lock = threading.RLock()
++        # Scroll requests are coalesced: while a re-paint runs, newer requests only update
++        # the target, and the painting thread then jumps straight to the latest one.
++        self.paint_interval = 0.0  # s between re-paints while scrolling (view: settings)
++        self.rows_per_notch = WHEEL_ROWS_PER_NOTCH
++        self.fill_handle = ft.Container(
++            left=0,
++            top=0,
++            width=HANDLE,
++            height=HANDLE,
++            visible=False,
++            bgcolor=ft.Colors.PRIMARY,
++            border=ft.Border.all(1, ft.Colors.SURFACE),
++            tooltip="Drag sideways to copy this position",
++        )
++        self._target_lock = threading.Lock()
++        self._target: tuple[int, int] | None = None
++        self._scrolling = False
+         self._fill: _Fill | None = None
+         self._drag_x = StepAccumulator(CELL_W)
+         self._drag_y = StepAccumulator(ROW_H)
+@@ -237,7 +238,11 @@ class FrozenGrid:
+         )
+         cells_area = ft.GestureDetector(
+             expand=True,
+-            content=ft.Container(content=self.cells_col, clip_behavior=ft.ClipBehavior.HARD_EDGE),
++            content=ft.Container(
++                # one fill handle for the whole grid, moved onto the active cell
++                content=ft.Stack(controls=[self.cells_col, self.fill_handle]),
++                clip_behavior=ft.ClipBehavior.HARD_EDGE,
++            ),
+             mouse_cursor=ft.MouseCursor.BASIC,
+             drag_interval=25,
+             on_pan_start=self._on_cells_drag_start,
+@@ -421,6 +426,7 @@ class FrozenGrid:
+                 index = view.row_offset + r
+                 row = self.rows[index] if index < len(self.rows) else None
+                 self._paint_row(pool_row, row, index, slots)
++            self._paint_fill_handle()
+             self._paint_suggestions()
+             track_h = view.visible_rows * ROW_H
+             track_w = view.visible_cols * CELL_W
+@@ -444,6 +450,23 @@ class FrozenGrid:
+         except Exception:  # not mounted yet (e.g. in tests) → full page update
+             self.page.update()
+ 
++    def _paint_fill_handle(self) -> None:
++        """The small square on the bottom-right corner of the active, filled cell."""
++        handle = self.fill_handle
++        visible = False
++        if self.active and self.buffer is None and self._fill is None and self.grid:
++            row, col = self.active
++            if (
++                row < len(self.rows)
++                and col < len(self.rows[row].cells)
++                and self.rows[row].cells[col].code
++                and self._cell_visible(self.active)
++            ):
++                visible = True
++                handle.left = (col - self.view.col_offset + 1) * CELL_W - HANDLE
++                handle.top = (row - self.view.row_offset + 1) * ROW_H - HANDLE
++        handle.visible = visible
++
+     @staticmethod
+     def _paint_header(header: ft.Container, slot: datetime | None, marked: bool) -> None:
+         text: ft.Text = header.content
+@@ -484,13 +507,10 @@ class FrozenGrid:
+             )
+             pool_row.shift_text.value = ""
+             pool_row.shift.bgcolor = None
+-            for cell, text, handle in zip(
+-                pool_row.cells, pool_row.texts, pool_row.handles, strict=True
+-            ):
++            for cell, text in zip(pool_row.cells, pool_row.texts, strict=True):
+                 cell.bgcolor = None
+                 cell.border = None
+                 text.value = ""
+-                handle.visible = False
+             return
+ 
+         selected = row.employee_id in self.selection
+@@ -536,11 +556,8 @@ class FrozenGrid:
+ 
+         line = ft.BorderSide(2, ft.Colors.PRIMARY) if selected else ft.BorderSide(1, GRID_LINE)
+         fill = self._fill
+-        for c, (cell, text, handle) in enumerate(
+-            zip(pool_row.cells, pool_row.texts, pool_row.handles, strict=True)
+-        ):
++        for c, (cell, text) in enumerate(zip(pool_row.cells, pool_row.texts, strict=True)):
+             index = self.view.col_offset + c
+-            handle.visible = False
+             style = row.cells[index] if index < len(row.cells) else None
+             slot = slots[index] if index < len(slots) else None
+             self._paint_cell(cell, text, style, slot, selected, line)
+@@ -556,8 +573,6 @@ class FrozenGrid:
+                     cell.bgcolor = ft.Colors.SURFACE
+                     text.value = f"{self.buffer}▏"
+                     text.color = ft.Colors.ON_SURFACE
+-                elif style is not None and style.code:
+-                    handle.visible = True  # Excel-like fill handle
+             if fill is not None and fill.row == row_index and index in fill.columns():
+                 cell.border = ft.Border.all(2, ft.Colors.PRIMARY)
+                 cell.bgcolor = ft.Colors.with_opacity(0.25, ft.Colors.PRIMARY)
+@@ -713,7 +728,14 @@ class FrozenGrid:
+                     return True
+                 if key in ("Enter", "Numpad Enter", "Tab") and self.highlight is not None:
+                     self.buffer = self._matches[self.highlight]  # take the chosen suggestion
+-            move = MOVE_KEYS.get(key)
++            page = self.view.visible_rows or 10
++            far = 100_000  # clamped to the grid
++            move = MOVE_KEYS.get(key) or {
++                "Page Down": (page, 0),
++                "Page Up": (-page, 0),
++                "Home": (0, -far),
++                "End": (0, far),
++            }.get(key)
+             if move is not None:
+                 if key == "Tab" and shift:
+                     move = (0, -1)
+@@ -858,18 +880,63 @@ class FrozenGrid:
+                     self._commit()
+                 self.paint()
+ 
++    def request_scroll(
++        self, *, row: int | None = None, col: int | None = None, rows: int = 0, cols: int = 0
++    ) -> None:
++        """Scroll to an absolute row / column, or by a number of rows / columns, without
++        piling up re-paints.
++
++        Mouse drags and the wheel send many events a second; re-painting the grid for every
++        one of them falls behind on a slow PC (the grid "drags after" the mouse). Here only
++        one thread paints at a time; the others just move the target and return, and the
++        painter always jumps to the newest target, skipping the ones in between.
++        """
++        with self._target_lock:
++            base_row, base_col = self._target or (self.view.row_offset, self.view.col_offset)
++            self._target = (
++                row if row is not None else base_row + rows,
++                col if col is not None else base_col + cols,
++            )
++            if self._scrolling:
++                return
++            self._scrolling = True
++        try:
++            while True:
++                with self._target_lock:
++                    target, self._target = self._target, None
++                    if target is None:
++                        self._scrolling = False
++                        return
++                started = time.perf_counter()
++                self.scroll(
++                    rows=target[0] - self.view.row_offset, cols=target[1] - self.view.col_offset
++                )
++                # Let the screen catch up before the next re-paint; events arriving meanwhile
++                # only move the target, so the next paint is one bigger jump.
++                pause = self.paint_interval - (time.perf_counter() - started)
++                if pause > 0:
++                    time.sleep(pause)
++        except BaseException:
++            with self._target_lock:
++                self._scrolling = False
++                self._target = None
++            raise
++
+     def _on_vbar(self, offset: int) -> None:
+-        self.scroll(rows=offset - self.view.row_offset)
++        self.request_scroll(row=offset)
+ 
+     def _on_hbar(self, offset: int) -> None:
+-        self.scroll(cols=offset - self.view.col_offset)
++        self.request_scroll(col=offset)
+ 
+     def _on_wheel(self, e) -> None:
+         delta = e.scroll_delta
+         dx, dy = (delta.x or 0.0), (delta.y or 0.0)
+         if self.shift_down and not dx:
+             dx, dy = dy, 0.0
+-        self.scroll(rows=self._wheel_y.feed(dy), cols=self._wheel_x.feed(dx))
++        rows = wheel_steps(dy, self.rows_per_notch, WHEEL_NOTCH)
++        cols = wheel_steps(dx, max(1, self.rows_per_notch // 2), WHEEL_NOTCH)
++        if rows or cols:
++            self.request_scroll(rows=rows, cols=cols)
+ 
+     def _on_cells_drag_start(self, e) -> None:
+         self._drag_x.reset()
+@@ -903,10 +970,10 @@ class FrozenGrid:
+         delta = e.local_delta
+         if delta is None:
+             return
+-        self.scroll(
+-            rows=self._drag_y.feed(-(delta.y or 0.0)),
+-            cols=self._drag_x.feed(-(delta.x or 0.0)),
+-        )
++        rows = self._drag_y.feed(-(delta.y or 0.0))
++        cols = self._drag_x.feed(-(delta.x or 0.0))
++        if rows or cols:
++            self.request_scroll(rows=rows, cols=cols)
+ 
+     def _fill_drag(self, e) -> None:
+         fill = self._fill
+diff --git a/src/breaklist/ui/grid/scrollbar.py b/src/breaklist/ui/grid/scrollbar.py
+index 2e49a4c..fc65551 100644
+--- a/src/breaklist/ui/grid/scrollbar.py
++++ b/src/breaklist/ui/grid/scrollbar.py
+@@ -8,6 +8,7 @@ Arrow buttons at both ends step one row / column at a time.
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ from collections.abc import Callable
+ 
+ import flet as ft
+@@ -38,7 +39,7 @@ class ScrollBar:
+         self.stack = ft.Stack(controls=[self.thumb])
+         detector = ft.GestureDetector(
+             mouse_cursor=ft.MouseCursor.CLICK,
+-            drag_interval=10,
++            drag_interval=16,  # ~60 updates a second at most
+             on_tap_down=self._on_tap,
+             content=ft.Container(
+                 bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+@@ -113,9 +114,22 @@ class ScrollBar:
+ 
+     def _jump_to(self, thumb_start: float) -> None:
+         offset = offset_for_thumb(thumb_start, self.total, self.visible, self.track)
++        self._move_thumb(thumb_start)  # the thumb follows the mouse at once
+         if offset != self.offset:
+             self.on_change(offset)
+ 
++    def _move_thumb(self, thumb_start: float) -> None:
++        """Put the thumb under the mouse right away – before the grid has re-painted – so
++        dragging never feels behind, even on a slow machine."""
++        length, _ = self._thumb()
++        position = min(max(thumb_start, 0.0), max(self.track - length, 0.0))
++        if self.vertical:
++            self.thumb.top = position
++        else:
++            self.thumb.left = position
++        with contextlib.suppress(Exception):  # not on screen (tests)
++            self.thumb.update()
++
+     # ---------------------------------------------------------------- events
+     def _on_drag_start(self, e) -> None:
+         if self.total <= self.visible:
+diff --git a/src/breaklist/ui/grid/viewport.py b/src/breaklist/ui/grid/viewport.py
+index 0abeb17..ad9ea54 100644
+--- a/src/breaklist/ui/grid/viewport.py
++++ b/src/breaklist/ui/grid/viewport.py
+@@ -82,6 +82,19 @@ class StepAccumulator:
+         self._acc = 0.0
+ 
+ 
++def wheel_steps(delta: float, per_notch: int, notch: float = 100.0) -> int:
++    """Rows (or columns) one mouse-wheel event scrolls.
++
++    A full notch (``notch`` px, ~100 on Windows) scrolls ``per_notch`` rows; every event moves
++    at least one row in its direction, because some systems (remote desktops / VDI, some mice)
++    send much smaller deltas per notch – with plain pixel counting those barely moved.
++    """
++    if not delta:
++        return 0
++    rows = max(1, round(abs(delta) / notch * per_notch))
++    return rows if delta > 0 else -rows
++
++
+ def thumb_metrics(total: int, visible: int, offset: int, track: float) -> tuple[float, float]:
+     """(thumb length, thumb position) in pixels for a scrollbar track."""
+     if total <= visible or track <= 0:
+diff --git a/src/breaklist/ui/views/breaklist_view.py b/src/breaklist/ui/views/breaklist_view.py
+index 18aae9c..66942b1 100644
+--- a/src/breaklist/ui/views/breaklist_view.py
++++ b/src/breaklist/ui/views/breaklist_view.py
+@@ -25,7 +25,7 @@ from breaklist.domain.shifts import normalize_code, parse_shift
+ from breaklist.domain.stations import BREAK_CODE
+ from breaklist.domain.summary import format_hours
+ from breaklist.services.breaklist_service import DayGrid, GridRow
+-from breaklist.ui.grid.frozen_grid import FrozenGrid, GridCallbacks
++from breaklist.ui.grid.frozen_grid import PAINT_INTERVALS, FrozenGrid, GridCallbacks
+ from breaklist.ui.views.base import View
+ from breaklist.ui.widgets import confirm, empty_state, swatch
+ 
+@@ -605,6 +605,8 @@ class BreakListView(View):
+         for pane in self.panes.values():
+             pane.table.set_codes(codes, colors)
+             pane.table.double_break_color = settings.color_double_break
++            pane.table.rows_per_notch = settings.scroll_rows_per_notch
++            pane.table.paint_interval = PAINT_INTERVALS.get(settings.scroll_mode, 0.06)
+ 
+     def _render_legend(self) -> None:
+         s = self.services.settings.load()
+@@ -1296,7 +1298,11 @@ class BreakListView(View):
+         ctrl = bool(e.ctrl or e.meta or getattr(e, "alt", False))
+         if self.active_pane.table.handle_key(key, shift=bool(e.shift), ctrl=ctrl):
+             return
+-        if key == "Escape":
++        page = self.table.view.visible_rows or 10
++        jump = {"Page Down": page, "Page Up": -page, "Home": -100_000, "End": 100_000}.get(key)
++        if jump is not None:  # no active cell: just scroll the list
++            self.table.request_scroll(rows=jump)
++        elif key == "Escape":
+             self.table.clear_selection()
+         elif key.upper() == "A" and (e.ctrl or e.meta):
+             self.table.select_all()
+diff --git a/src/breaklist/ui/views/settings_view.py b/src/breaklist/ui/views/settings_view.py
+index 59dca88..f6a309d 100644
+--- a/src/breaklist/ui/views/settings_view.py
++++ b/src/breaklist/ui/views/settings_view.py
+@@ -90,6 +90,22 @@ class SettingsView(View):
+             width=340,
+             dense=True,
+         )
++        self.scroll_mode = ft.Dropdown(
++            label="Scrolling",
++            width=320,
++            dense=True,
++            options=[
++                ft.DropdownOption(key="fast", text="Fast PC – smoothest"),
++                ft.DropdownOption(key="normal", text="Normal"),
++                ft.DropdownOption(key="remote", text="Remote desktop / cloud VDI – lightest"),
++            ],
++        )
++        self.wheel_rows = ft.TextField(
++            label="Mouse wheel: rows per notch",
++            width=220,
++            dense=True,
++            input_filter=number,
++        )
+         self.theme_mode = ft.Dropdown(
+             label="Appearance",
+             width=300,
+@@ -203,6 +219,27 @@ class SettingsView(View):
+                         ft.Column(spacing=8, controls=[self.auto_refresh, self.last_refresh]),
+                         icon=ft.Icons.UPDATE,
+                     ),
++                    section(
++                        "Scrolling the break list",
++                        ft.Column(
++                            spacing=8,
++                            controls=[
++                                ft.Row(
++                                    wrap=True,
++                                    spacing=16,
++                                    controls=[self.scroll_mode, self.wheel_rows],
++                                ),
++                                ft.Text(
++                                    "On a remote desktop / VDI choose the lightest setting: the "
++                                    "list then re-paints less often, in bigger jumps. "
++                                    "Page Up / Page Down / Home / End also move quickly.",
++                                    size=12,
++                                    color=ft.Colors.ON_SURFACE_VARIANT,
++                                ),
++                            ],
++                        ),
++                        icon=ft.Icons.SWIPE_VERTICAL,
++                    ),
+                     section("Appearance", self.theme_mode, icon=ft.Icons.DARK_MODE),
+                     section("Database", self.db_info, icon=ft.Icons.STORAGE),
+                 ],
+@@ -218,6 +255,8 @@ class SettingsView(View):
+         self.auto_move.value = s.auto_move_early_supervisors
+         self.cutoff_hour.value = str(s.early_supervisor_cutoff_hour)
+         self.theme_mode.value = s.theme_mode
++        self.scroll_mode.value = s.scroll_mode
++        self.wheel_rows.value = str(s.scroll_rows_per_notch)
+         self.attention.value = s.double_break_attention
+         self.show_rocco.value = s.show_rocco_codes
+         self.marker_labels.value = ", ".join(f"{m} = {v}" for m, v in s.marker_labels.items())
+@@ -249,6 +288,8 @@ class SettingsView(View):
+                 auto_move_early_supervisors=bool(self.auto_move.value),
+                 early_supervisor_cutoff_hour=int(self.cutoff_hour.value or 15),
+                 theme_mode=self.theme_mode.value or "system",
++                scroll_mode=self.scroll_mode.value or "normal",
++                scroll_rows_per_notch=max(1, min(30, int(self.wheel_rows.value or 5))),
+                 double_break_attention=bool(self.attention.value),
+                 show_rocco_codes=bool(self.show_rocco.value),
+                 marker_labels=parse_marker_labels(self.marker_labels.value),
+diff --git a/tests/test_grid_logic.py b/tests/test_grid_logic.py
+index 550a91a..23bf2f1 100644
+--- a/tests/test_grid_logic.py
++++ b/tests/test_grid_logic.py
+@@ -159,3 +159,77 @@ def test_scrollbar_arrows_step_one_and_stop_at_the_ends():
+     side.configure(total=20, visible=5, offset=3, track=200)
+     side.back.on_click(None)
+     assert moves == [1, 2]
++
++
++def test_scroll_requests_are_coalesced_while_painting():
++    """Many drag / wheel events while a re-paint runs → one jump to the newest position."""
++    import pytest
++
++    pytest.importorskip("flet")
++    from breaklist.ui.grid.frozen_grid import FrozenGrid, GridCallbacks
++
++    class Page:
++        def update(self, *_):
++            return None
++
++    grid = FrozenGrid(Page(), GridCallbacks(
++        on_cell_edit=lambda *a: None, on_hide=lambda ids: None, on_move=lambda ids: None,
++        on_auto=lambda ids: None, on_show_hidden=lambda: None,
++        on_selection_change=lambda n: None,
++    ))  # fmt: skip
++    grid.view.total_rows, grid.view.total_cols = 200, 100
++    grid.view.visible_rows, grid.view.visible_cols = 20, 10
++    painted = []
++    grid.scroll = lambda rows=0, cols=0: (
++        painted.append((rows, cols)),
++        setattr(grid.view, "row_offset", grid.view.row_offset + rows),
++        setattr(grid.view, "col_offset", grid.view.col_offset + cols),
++    )
++
++    # a re-paint is running: the requests only move the target
++    grid._scrolling = True
++    for row in (5, 9, 14, 30):
++        grid._on_vbar(row)
++    grid.request_scroll(cols=3)  # relative, on top of the pending target
++    assert painted == []
++    assert grid._target == (30, 3)
++
++    # the painter finishes → a single jump to the newest target
++    grid._scrolling = False
++    grid._target, pending = None, grid._target
++    grid.request_scroll(row=pending[0], col=pending[1])
++    assert painted == [(30, 3)]
++    assert (grid.view.row_offset, grid.view.col_offset) == (30, 3)
++    assert not grid._scrolling and grid._target is None
++
++    # no painter running: handled at once, nothing left behind
++    grid._on_hbar(7)
++    assert painted[-1] == (0, 4) and not grid._scrolling
++
++
++def test_scrollbar_thumb_follows_the_mouse_at_once():
++    import pytest
++
++    pytest.importorskip("flet")
++    from types import SimpleNamespace
++
++    from breaklist.ui.grid.scrollbar import THICKNESS, ScrollBar
++
++    moves = []
++    bar = ScrollBar(vertical=True, on_change=moves.append)
++    bar.configure(total=100, visible=20, offset=0, track=400 + 2 * THICKNESS)
++    bar._on_drag_start(SimpleNamespace(local_position=SimpleNamespace(x=0, y=40)))
++    bar._on_drag(SimpleNamespace(local_position=SimpleNamespace(x=0, y=200)))
++    assert bar.thumb.top == 160  # moved before the grid re-painted (offset not changed yet)
++    assert bar.offset == 0 and moves[-1] == 40
++    bar._on_drag(SimpleNamespace(local_position=SimpleNamespace(x=0, y=5000)))
++    assert bar.thumb.top == 400 - bar._thumb()[0]  # stops at the end of the track
++
++
++def test_wheel_steps():
++    from breaklist.ui.grid.viewport import wheel_steps
++
++    assert wheel_steps(100, 5) == 5 and wheel_steps(-100, 5) == -5
++    assert wheel_steps(8, 5) == 1 and wheel_steps(-3, 5) == -1  # tiny VDI deltas still move
++    assert wheel_steps(240, 5) == 12
++    assert wheel_steps(0, 5) == 0
+diff --git a/tests/test_ui_smoke.py b/tests/test_ui_smoke.py
+index f50ba5f..6c195cd 100644
+--- a/tests/test_ui_smoke.py
++++ b/tests/test_ui_smoke.py
+@@ -175,7 +175,7 @@ def test_typing_into_cells_and_moving_with_arrows(services, sample_roster):
+     # typing goes straight into the cell and offers the matching stations
+     _type(view, "in")
+     assert table.buffer == "IN" and table.editing == (0, col)
+-    assert _cell_of(table, 0, col).content.controls[0].content.value == "IN▏"
++    assert _cell_of(table, 0, col).content.value == "IN▏"
+     assert table.suggest_box.visible
+     offered = [c.content.controls[1].value for c in table.suggest_list.controls]
+     assert offered[:3] == ["IN1", "IN5", "IN9"] and all("IN" in c for c in offered)
+@@ -310,10 +310,18 @@ def test_breaklist_scrolling_keeps_frozen_names(services, sample_roster):
+     assert len(table.pool) == 5 and len(table.pool[0].cells) == 6
+     first_slot_label = table.header_cells[0].content.value
+ 
+-    # wheel down 1 notch = 3 rows; the name column follows the rows
++    # wheel down 1 notch = 5 rows (Settings); the name column follows the rows
+     table._on_wheel(_event(scroll_delta=_pos(0, 100)))
++    assert table.view.row_offset == 5
++    assert table.pool[0].name_text.value == table.rows[5].display_name
++    # a tiny delta (remote desktop / VDI) still moves at least one row
++    table._on_wheel(_event(scroll_delta=_pos(0, -8)))
++    assert table.view.row_offset == 4
++    table._on_wheel(_event(scroll_delta=_pos(0, -100)))
++    table._on_wheel(_event(scroll_delta=_pos(0, -100)))
++    assert table.view.row_offset == 0
++    table.request_scroll(row=3)
+     assert table.view.row_offset == 3
+-    assert table.pool[0].name_text.value == table.rows[3].display_name
+ 
+     # drag the cells to the left by 2 columns → later times, names unchanged
+     table._on_cells_drag_start(None)
+@@ -954,7 +962,11 @@ def test_fill_handle_copies_a_position_sideways(services, tmp_path):
+     table.activate_cell(row_index, start)
+     table.paint()
+     pool = table.pool[0]
+-    assert pool.handles[0].visible  # the small square on the active, filled cell
++    from breaklist.ui.grid.frozen_grid import HANDLE
++
++    handle = table.fill_handle  # one square for the whole grid, on the active, filled cell
++    assert handle.visible
++    assert (handle.left, handle.top) == (CELL_W - HANDLE, ROW_H - HANDLE)
+ 
+     def pos(x, y):
+         return _event(local_position=SimpleNamespace(x=x, y=y))
+@@ -1106,3 +1118,41 @@ def test_roster_page_asks_which_tab_to_read(services, tmp_path):
+     view._ask_tab_then_import(str(single))
+     assert alerts() == []
+     assert services.settings.load().last_roster_path == str(single)
++
++
++def test_page_keys_and_scroll_settings(services, sample_roster):
++    from breaklist.ui.grid.frozen_grid import PAINT_INTERVALS
++    from breaklist.ui.views.settings_view import SettingsView
++
++    services.roster.import_file(sample_roster)
++    services.settings.update(scroll_mode="remote", scroll_rows_per_notch=8)
++    page = FakePage()
++    view = BreakListView(page, services)
++    view.day = date(2026, 8, 3)
++    view.refresh()
++    table = view.table
++    assert table.paint_interval == PAINT_INTERVALS["remote"] and table.rows_per_notch == 8
++    table.paint_interval = 0  # no waiting in the test
++    table._on_resize(_event(width=1200, height=300))
++    page_rows = table.view.visible_rows
++
++    _key(view, "Page Down")  # no active cell → the list scrolls a page
++    assert table.view.row_offset == min(page_rows, table.view.max_row_offset)
++    _key(view, "Home")
++    assert table.view.row_offset == 0
++
++    table._on_cell_click(_event(_cell_of(table, 0, 5)))  # with an active cell → it moves
++    _key(view, "Page Down")
++    assert table.active[0] == min(page_rows, len(table.rows) - 1)
++    _key(view, "End")
++    assert table.active[1] == len(table.grid.slots) - 1
++    _key(view, "Home")
++    assert table.active[1] == 0
++
++    settings = SettingsView(page, services)
++    settings.refresh()
++    assert settings.scroll_mode.value == "remote" and settings.wheel_rows.value == "8"
++    settings.scroll_mode.value, settings.wheel_rows.value = "fast", "3"
++    settings._save(None)
++    saved = services.settings.load()
++    assert (saved.scroll_mode, saved.scroll_rows_per_notch) == ("fast", 3)

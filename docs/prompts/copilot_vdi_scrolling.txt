@@ -1,0 +1,157 @@
+Prompt for GitHub Copilot – fast scrolling on a cloud VDI / remote desktop
+=========================================================================
+
+Context: Break List is a Flet 1.0 desktop app (Python). The break-list grid
+(src/breaklist/ui/grid/frozen_grid.py) does NOT use Flet's native scrolling: it keeps a
+fixed pool of cell controls and re-paints them for every scroll step. On a cloud VDI the
+scrollbars lag far behind the mouse, and the mouse wheel moves only ~1 row per notch.
+
+STEP 0 – try the ready-made patch first (it contains exactly the changes below):
+    git apply --check docs/prompts/vdi_scrolling.patch
+    git apply docs/prompts/vdi_scrolling.patch
+If `git apply` succeeds, skip to STEP 7. If it fails (the code differs), do steps 1–6
+by hand. Keep everything else as it is.
+
+STEP 1 – src/breaklist/ui/grid/viewport.py: add this pure function (before thumb_metrics):
+
+    def wheel_steps(delta: float, per_notch: int, notch: float = 100.0) -> int:
+        """Rows one mouse-wheel event scrolls: a full notch = per_notch rows, and every
+        event moves at least one row (VDIs send tiny deltas per notch)."""
+        if not delta:
+            return 0
+        rows = max(1, round(abs(delta) / notch * per_notch))
+        return rows if delta > 0 else -rows
+
+STEP 2 – src/breaklist/ui/grid/scrollbar.py: the thumb follows the mouse at once.
+  - `import contextlib`; GestureDetector `drag_interval=10` → `drag_interval=16`.
+  - Replace `_jump_to` with:
+
+    def _jump_to(self, thumb_start: float) -> None:
+        offset = offset_for_thumb(thumb_start, self.total, self.visible, self.track)
+        self._move_thumb(thumb_start)
+        if offset != self.offset:
+            self.on_change(offset)
+
+    def _move_thumb(self, thumb_start: float) -> None:
+        length, _ = self._thumb()
+        position = min(max(thumb_start, 0.0), max(self.track - length, 0.0))
+        if self.vertical:
+            self.thumb.top = position
+        else:
+            self.thumb.left = position
+        with contextlib.suppress(Exception):  # not on screen (tests)
+            self.thumb.update()
+
+STEP 3 – src/breaklist/schemas.py, class AppSettings: add
+    scroll_rows_per_notch: int = Field(default=5, ge=1, le=30)
+    scroll_mode: str = "normal"   # "fast" | "normal" | "remote"
+
+STEP 4 – src/breaklist/ui/grid/frozen_grid.py
+  a) `import time`; import `wheel_steps` from breaklist.ui.grid.viewport.
+     Constants: `WHEEL_ROWS_PER_NOTCH = 5` and
+     `PAINT_INTERVALS = {"fast": 0.0, "normal": 0.06, "remote": 0.15}`.
+  b) Fewer controls per cell: in `_PoolRow.resize` every cell must be just
+     `ft.Container(width=CELL_W, height=ROW_H, alignment=ft.Alignment.CENTER,
+     data=(self.index, index), on_click=on_click, content=text)` – remove the per-cell
+     Stack and the per-cell fill-handle Container and the `self.handles` list, and every use
+     of `pool_row.handles` / `handle.visible` in `_paint_row`.
+  c) In FrozenGrid.__init__, right after `self._lock = threading.RLock()`:
+        self.paint_interval = 0.0
+        self.rows_per_notch = WHEEL_ROWS_PER_NOTCH
+        self.fill_handle = ft.Container(left=0, top=0, width=HANDLE, height=HANDLE,
+            visible=False, bgcolor=ft.Colors.PRIMARY,
+            border=ft.Border.all(1, ft.Colors.SURFACE),
+            tooltip="Drag sideways to copy this position")
+        self._target_lock = threading.Lock()
+        self._target: tuple[int, int] | None = None
+        self._scrolling = False
+  d) cells_area content becomes
+        ft.Container(content=ft.Stack(controls=[self.cells_col, self.fill_handle]),
+                     clip_behavior=ft.ClipBehavior.HARD_EDGE)
+  e) In `paint()` call `self._paint_fill_handle()` right before `self._paint_suggestions()`:
+
+    def _paint_fill_handle(self) -> None:
+        handle = self.fill_handle
+        visible = False
+        if self.active and self.buffer is None and self._fill is None and self.grid:
+            row, col = self.active
+            if (row < len(self.rows) and col < len(self.rows[row].cells)
+                    and self.rows[row].cells[col].code and self._cell_visible(self.active)):
+                visible = True
+                handle.left = (col - self.view.col_offset + 1) * CELL_W - HANDLE
+                handle.top = (row - self.view.row_offset + 1) * ROW_H - HANDLE
+        handle.visible = visible
+
+  f) Coalesced, throttled scrolling – add and use it for scrollbars, wheel and cell drag:
+
+    def request_scroll(self, *, row=None, col=None, rows=0, cols=0) -> None:
+        with self._target_lock:
+            base_row, base_col = self._target or (self.view.row_offset, self.view.col_offset)
+            self._target = (row if row is not None else base_row + rows,
+                            col if col is not None else base_col + cols)
+            if self._scrolling:
+                return
+            self._scrolling = True
+        try:
+            while True:
+                with self._target_lock:
+                    target, self._target = self._target, None
+                    if target is None:
+                        self._scrolling = False
+                        return
+                started = time.perf_counter()
+                self.scroll(rows=target[0] - self.view.row_offset,
+                            cols=target[1] - self.view.col_offset)
+                pause = self.paint_interval - (time.perf_counter() - started)
+                if pause > 0:
+                    time.sleep(pause)
+        except BaseException:
+            with self._target_lock:
+                self._scrolling = False
+                self._target = None
+            raise
+
+    def _on_vbar(self, offset): self.request_scroll(row=offset)
+    def _on_hbar(self, offset): self.request_scroll(col=offset)
+
+     In `_on_wheel` (after the shift-swap) use:
+        rows = wheel_steps(dy, self.rows_per_notch, WHEEL_NOTCH)
+        cols = wheel_steps(dx, max(1, self.rows_per_notch // 2), WHEEL_NOTCH)
+        if rows or cols:
+            self.request_scroll(rows=rows, cols=cols)
+     In `_on_cells_drag` (drag-scroll part):
+        rows = self._drag_y.feed(-(delta.y or 0.0))
+        cols = self._drag_x.feed(-(delta.x or 0.0))
+        if rows or cols:
+            self.request_scroll(rows=rows, cols=cols)
+     Keep `scroll()` itself unchanged.
+  g) In `handle_key`, replace `move = MOVE_KEYS.get(key)` with:
+        page = self.view.visible_rows or 10
+        far = 100_000  # clamped to the grid
+        move = MOVE_KEYS.get(key) or {"Page Down": (page, 0), "Page Up": (-page, 0),
+                                      "Home": (0, -far), "End": (0, far)}.get(key)
+
+STEP 5 – src/breaklist/ui/views/breaklist_view.py
+  - import PAINT_INTERVALS from breaklist.ui.grid.frozen_grid.
+  - In `_load_codes`, inside the loop over panes, add:
+        pane.table.rows_per_notch = settings.scroll_rows_per_notch
+        pane.table.paint_interval = PAINT_INTERVALS.get(settings.scroll_mode, 0.06)
+  - In `on_page_key`, after `handle_key(...)` returned False, before the Escape branch:
+        page = self.table.view.visible_rows or 10
+        jump = {"Page Down": page, "Page Up": -page,
+                "Home": -100_000, "End": 100_000}.get(key)
+        if jump is not None:
+            self.table.request_scroll(rows=jump)
+        elif key == "Escape": ...
+
+STEP 6 – src/breaklist/ui/views/settings_view.py: a "Scrolling the break list" section
+  with a Dropdown `scroll_mode` (options: fast = "Fast PC – smoothest", normal = "Normal",
+  remote = "Remote desktop / cloud VDI – lightest") and a TextField `wheel_rows`
+  ("Mouse wheel: rows per notch", the existing `number` input filter). Load them in
+  refresh() and save them in _save() as scroll_mode and
+  scroll_rows_per_notch=max(1, min(30, int(value or 5))).
+
+STEP 7 – run `ruff format .`, `ruff check . --fix` and `python -m pytest`. Fix the tests
+  that expected the old behaviour (wheel: 1 notch is now 5 rows; the fill handle is now
+  `table.fill_handle`, cells are `Container(content=Text)`).
+  Finally: Settings → Scrolling → "Remote desktop / cloud VDI – lightest".
