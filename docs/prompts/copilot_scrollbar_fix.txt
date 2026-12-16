@@ -1,0 +1,84 @@
+Prompt for GitHub Copilot – faster scrollbar dragging on the break list grid
+============================================================================
+
+In this Flet 1.0 desktop app, dragging the break-list grid's scrollbars is very slow:
+every drag/wheel event re-paints the whole grid (fixed pool of cell controls) and on a
+slow PC the re-paints queue up, so the grid lags behind the mouse. Please make these
+changes, keep everything else as it is, then run ruff and pytest.
+
+1) src/breaklist/ui/grid/scrollbar.py – the thumb must follow the mouse at once:
+   - `import contextlib`
+   - In ScrollBar.__init__ change the GestureDetector `drag_interval=10` to `drag_interval=16`.
+   - Replace `_jump_to` with:
+
+    def _jump_to(self, thumb_start: float) -> None:
+        offset = offset_for_thumb(thumb_start, self.total, self.visible, self.track)
+        self._move_thumb(thumb_start)  # the thumb follows the mouse at once
+        if offset != self.offset:
+            self.on_change(offset)
+
+    def _move_thumb(self, thumb_start: float) -> None:
+        length, _ = self._thumb()
+        position = min(max(thumb_start, 0.0), max(self.track - length, 0.0))
+        if self.vertical:
+            self.thumb.top = position
+        else:
+            self.thumb.left = position
+        with contextlib.suppress(Exception):  # not on screen (tests)
+            self.thumb.update()
+
+2) src/breaklist/ui/grid/frozen_grid.py – coalesce scroll requests:
+   - In FrozenGrid.__init__, right after `self._lock = threading.RLock()` add:
+        self._target_lock = threading.Lock()
+        self._target: tuple[int, int] | None = None
+        self._scrolling = False
+   - Add this method and route _on_vbar / _on_hbar through it:
+
+    def request_scroll(self, *, row=None, col=None, rows=0, cols=0) -> None:
+        """Only one thread paints; others just move the target and return.
+        The painter always jumps to the newest target, skipping the ones in between."""
+        with self._target_lock:
+            base_row, base_col = self._target or (self.view.row_offset, self.view.col_offset)
+            self._target = (
+                row if row is not None else base_row + rows,
+                col if col is not None else base_col + cols,
+            )
+            if self._scrolling:
+                return
+            self._scrolling = True
+        try:
+            while True:
+                with self._target_lock:
+                    target, self._target = self._target, None
+                    if target is None:
+                        self._scrolling = False
+                        return
+                self.scroll(rows=target[0] - self.view.row_offset,
+                            cols=target[1] - self.view.col_offset)
+        except BaseException:
+            with self._target_lock:
+                self._scrolling = False
+                self._target = None
+            raise
+
+    def _on_vbar(self, offset: int) -> None:
+        self.request_scroll(row=offset)
+
+    def _on_hbar(self, offset: int) -> None:
+        self.request_scroll(col=offset)
+
+   - In `_on_wheel`, replace the final `self.scroll(...)` with:
+        rows, cols = self._wheel_y.feed(dy), self._wheel_x.feed(dx)
+        if rows or cols:
+            self.request_scroll(rows=rows, cols=cols)
+   - In `_on_cells_drag` (the drag-scroll part, not the fill-handle part) replace
+     `self.scroll(rows=..., cols=...)` with:
+        rows = self._drag_y.feed(-(delta.y or 0.0))
+        cols = self._drag_x.feed(-(delta.x or 0.0))
+        if rows or cols:
+            self.request_scroll(rows=rows, cols=cols)
+   Keep `scroll()` itself unchanged (tests and the fill handle use it).
+
+3) tests/test_grid_logic.py: the existing scrollbar test should still pass. Add a test that
+   while `grid._scrolling = True`, several `_on_vbar(...)` calls only update `grid._target`
+   (no paint), and that after the painter finishes only the newest target is painted.
