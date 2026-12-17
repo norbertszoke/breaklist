@@ -1,0 +1,57 @@
+Prompt for GitHub Copilot – the "Send to monitor" screen (wall TV)
+==================================================================
+
+Below is a description of the CURRENT staff-allocation screen shown on a wall TV in the
+casino (it is what "Send to monitor" must reproduce). Build a "Monitor" view in the Break
+List app (Flet 1.0) that renders exactly this layout for the time slot that was sent.
+
+WHAT THE SCREEN LOOKS LIKE
+- Full-screen, landscape 16:9 TV, pure black background, no window chrome.
+- The screen is split vertically into two equal halves, side by side:
+  left = "PIT 1 Allocation 15:45", right = "PIT 4 Allocation 15:45"
+  (the pit name + the sent time slot, HH:MM).
+- Each half starts with a title box spanning the half's width: dark navy background,
+  thin light-blue/cyan border, large bold light-blue (cyan) text, centered.
+- Under the title, each half has TWO narrow tables next to each other (the list continues
+  in the second table when the first one is full; in the photo the second ones are empty).
+- Every table has 2 columns and 2 header rows:
+    header row 1:  "PIT 1"  | "Position"
+    header row 2:  "Name"   | "15:45"        (the sent time slot)
+  Header text is red, small, centered; header cells have a thin cyan border on dark navy.
+- Data rows below the headers, one row per person:
+    Name cell: white, bold, small, centered, wraps onto 2 lines, format
+               "SURNAME, First ## 1234567" (the roster name WITH its markers like ##, **, #%
+               and the staff ID – NOT the Rocco code).
+    Position cell: white, bold, centered, the station code for that slot, e.g. "BD339",
+               "RP296", "IN19", "SRX140".
+  All cells have thin cyan borders; there is no fill colour behind the data rows.
+- Rows are sorted alphabetically by surname.
+- Only people who have a position at the sent slot are listed (no BR, no empty cells).
+- Example of one PIT 4 row:  "DOE, Anna ## 1234567" | "AR11"   (fictitious)
+- One row in the photo shows "NOT FOUND" under the name (the old system shows this when it
+  cannot match the person) – keep a place for such a status line, small, under the name.
+
+DATA
+- For each pit shown (PIT 1 on the left, PIT 4 on the right by default), take the break
+  list of the viewed day, the slot recorded by Send to monitor for that pit
+  (BreakListService.last_monitor_send(day, pit)), and list every visible row whose cell at
+  that slot holds a station code (not BR, not empty).
+- Name text: employee full name as in the roster + markers + staff ID.
+
+IMPLEMENTATION NOTES
+- Put the pure "who is on which position at slot X" logic in the domain/services layer
+  with unit tests; the Flet view only renders it.
+- Large, readable from a distance: scale fonts to the window height; when a table is full,
+  continue in the second table of that half.
+- Keep Send to monitor's existing per-pit time popup; after sending, the Monitor view shows
+  the new slot.
+
+OPEN QUESTIONS (ask before building, do not guess)
+1. How does the picture get to the TV: a PC on HDMI, a browser, a separate program?
+   (→ separate window, full-screen page, or a file.)
+2. When exactly does the old system show "NOT FOUND"?
+3. How many rows fit in one table before the list continues in the second table?
+4. Should the Rocco code be on the monitor? (The photo shows only name, markers, staff ID.)
+
+Note: the reference photo of the TV is NOT in the repository on purpose – it shows real
+names and staff IDs.
