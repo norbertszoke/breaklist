@@ -1,0 +1,47 @@
+Prompt for GitHub Copilot – bugs on the monitor (wall TV) screen, PIT 8
+======================================================================
+
+The Monitor screen (see docs/prompts/copilot_monitor_view.txt) now shows PIT 8 and PIT 9
+side by side. PIT 9 is correct. PIT 8 has three bugs:
+
+BUG 1 – the title shows the word "Position" instead of the sent time.
+  Seen:     "PIT 8 Allocation Position"
+  Expected: "PIT 8 Allocation 17:00"   (pit name + the time slot sent to the monitor, HH:MM,
+                                        exactly like PIT 9's title)
+
+BUG 2 – the second header row shows "Position" instead of the sent time.
+  Header row 1 is correct:  "PIT 8" | "Position"
+  Header row 2 is wrong:    "Name"  | "Position"
+  Expected row 2:           "Name"  | "17:00"
+  (PIT 9 is correct: row 1 "PIT 9" | "Position", row 2 "Name" | "17:00".)
+  This happens in BOTH tables of the PIT 8 half.
+
+BUG 3 – only 1 of the 2 people entered for PIT 8 appears.
+  Two employees had a position at that time on PIT 8 in the break list; only one row
+  (one name + "AR11") reached the screen.
+
+LIKELY CAUSE (check this first)
+  Bugs 1 and 2 put the column label "Position" where the time belongs, so for PIT 8 the
+  sent time is probably missing (None / not found) and the code falls back to the header
+  label. Check:
+  - Is a monitor time recorded for PIT 8 at all? (BreakListService.last_monitor_send(day,
+    "PIT8"), the key format "SITE|date|PIT8" in settings.monitor_sent, and the Send to
+    monitor popup – was PIT 8 ticked / did it get a time?)
+  - Where the title and the second header cell are built: they must use the formatted
+    slot time (HH:MM), never the "Position" label, and must not silently fall back to a
+    label. If a pit has no sent time, show a clear placeholder like "--:--" and log it.
+  Bug 3 is probably the same root cause: with the wrong / missing slot, the rows are
+  picked for another time, so only the person who happens to have a code there appears.
+  Also check that the row filter does not drop people because of: hidden rows, a
+  name-lookup failure ("NOT FOUND" must still show the row), duplicate names, a row
+  limit, or rows that belong to the second table of the half.
+
+WHAT TO DO
+  1. Find and fix the root cause; the title and header row 2 must show the same HH:MM
+     as the slot used to pick the rows, for every pit.
+  2. Every visible person of that pit with a station code (not BR, not empty) at that
+     slot must be listed – none dropped.
+  3. Add unit tests (fictitious names only): a pit with two people on positions at the
+     sent slot → both rows shown; title "PIT 8 Allocation 17:00"; header row 2
+     "Name" | "17:00"; a pit without a sent time → "--:--", not "Position".
+  4. Run `ruff format .`, `ruff check . --fix`, `python -m pytest`.
